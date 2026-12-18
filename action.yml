@@ -1,0 +1,39 @@
+name: Trade Bias Checker
+description: Scan a trade journal (CSV/JSON) for behavioural biases and post the report to the job summary.
+branding:
+  icon: activity
+  color: orange
+inputs:
+  journal:
+    description: Path to the trade journal file (.csv or .json)
+    required: true
+  fail-on:
+    description: Fail the step if any finding is at least this severe (none, low, medium, high)
+    default: none
+  args:
+    description: Extra arguments passed to biascheck (e.g. "--revenge-window 30")
+    default: ""
+outputs:
+  report:
+    description: Path to the Markdown report
+    value: ${{ steps.check.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        JOURNAL: ${{ inputs.journal }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        report="$RUNNER_TEMP/bias-report.md"
+        set +e
+        # EXTRA_ARGS is intentionally word-split into separate flags
+        PYTHONPATH="$GITHUB_ACTION_PATH" python3 -m biascheck "$JOURNAL" \
+          --format markdown --output "$report" --fail-on "$FAIL_ON" $EXTRA_ARGS
+        status=$?
+        set -e
+        if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+        exit $status
