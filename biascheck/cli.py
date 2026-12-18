@@ -24,6 +24,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", help=f"comma-separated detectors to run ({', '.join(DETECTORS)})")
     p.add_argument("--fail-on", choices=["none", "low", "medium", "high"], default="none",
                    help="exit with status 1 if any finding is at least this severe (for CI/bots)")
+    p.add_argument("--min-confidence", choices=["low", "medium", "high"], default="low",
+                   help="hide findings whose evidence is weaker than this (default: show all)")
+    p.add_argument("--brief", action="store_true", help="text output without the 'could also be' explanations")
     p.add_argument("--no-color", action="store_true", help="disable ANSI colours in text output")
     g = p.add_argument_group("thresholds")
     d = Config()
@@ -35,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="consecutive wins/losses that count as a streak (default %(default)s)")
     g.add_argument("--stop-overshoot", type=float, default=d.stop_overshoot, metavar="R",
                    help="loss in R beyond which a stop counts as ignored (default %(default)s)")
+    g.add_argument("--size-basis", choices=["auto", "risk", "notional"], default=d.size_basis,
+                   help="compare position size by $ risk to the stop or by notional value; auto uses risk "
+                   "when every trade has a stop (default %(default)s)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
 
@@ -58,8 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         size_jump=args.size_jump,
         streak_length=args.streak,
         stop_overshoot=args.stop_overshoot,
+        size_basis=args.size_basis,
     )
-    report = analyze(trades, cfg, only)
+    report = analyze(trades, cfg, only, args.min_confidence)
 
     if args.format == "json":
         out = render_json(report)
@@ -67,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         out = render_markdown(report)
     else:
         use_color = not args.no_color and not args.output and sys.stdout.isatty() and "NO_COLOR" not in os.environ
-        out = render_text(report, color=use_color)
+        out = render_text(report, color=use_color, details=not args.brief)
 
     if args.output:
         Path(args.output).write_text(out if out.endswith("\n") else out + "\n", encoding="utf-8")

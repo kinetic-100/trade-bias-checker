@@ -1,6 +1,6 @@
 """biascheck: flag behavioural biases in a trade journal."""
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 from .detectors import Config, Finding  # noqa: E402
 from .journal import Trade, load_journal  # noqa: E402

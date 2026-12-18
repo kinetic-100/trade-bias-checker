@@ -110,8 +110,18 @@ class Trade:
         risk = self.planned_risk
         return self.pnl / risk if risk else None
 
+    @property
+    def planned(self) -> bool:
+        """True when the trader tagged the trade #planned (in notes or setup): an intentional
+        scale-in, a planned swing hold, a deliberate size change. Such trades are left out of
+        the behaviour checks, except the stop check, because breaking a stop breaks the plan."""
+        return bool(_PLANNED.search(f"{self.notes} {self.setup}"))
+
     def label(self) -> str:
         return f"#{self.id} {self.symbol}"
+
+
+_PLANNED = re.compile(r"#planned\b", re.IGNORECASE)
 
 
 def _norm_key(key: str) -> str:
