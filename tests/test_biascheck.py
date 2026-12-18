@@ -20,6 +20,7 @@ from biascheck.detectors import (
     winners_cut_short,
 )
 from biascheck.journal import JournalError, Trade, load_rows, parse_number
+from biascheck.stats import confidence_from_p, mann_whitney_greater
 
 SAMPLE = Path(__file__).resolve().parent.parent / "examples" / "sample_journal.csv"
 T0 = datetime(2026, 3, 2, 10, 0)
@@ -49,7 +50,7 @@ class CleanJournal(unittest.TestCase):
     def test_no_findings(self):
         report = analyze(disciplined_journal())
         self.assertEqual(report.findings, [], [f.bias for f in report.findings])
-        self.assertEqual(report.discipline_score, 100)
+        self.assertEqual(report.cost["flagged_trades"], 0)
 
 
 class Detectors(unittest.TestCase):
@@ -105,7 +106,7 @@ class Detectors(unittest.TestCase):
         first = trade(1, 0, 600, -5.0, entry_price=100)
         add = trade(2, 60, 540, -2.0, entry_price=97)
         [f] = averaging_down([first, add], CFG)
-        self.assertEqual(sorted(f.trade_ids), ["1", "2"])
+        self.assertEqual(f.trade_ids, ["2"])  # the add, which is what the cost is measured on
         pyramid = trade(3, 60, 540, 2.0, entry_price=103)  # adding to a winner is fine
         self.assertEqual(averaging_down([first, pyramid], CFG), [])
         s1 = trade(4, 0, 600, -5.0, entry_price=100, side="short")
@@ -118,6 +119,64 @@ class Detectors(unittest.TestCase):
                   trade(3, 2880, 60, 1.0, notes="Followed the plan")]
         names = {f.bias for f in emotional_language(trades, CFG)}
         self.assertEqual(names, {"FOMO / chasing entries (from your notes)", "Overconfidence (from your notes)"})
+
+
+class Stats(unittest.TestCase):
+    def test_exact_small_sample(self):
+        # all of a above all of b: only 1 of C(6,3)=20 arrangements is that extreme
+        self.assertAlmostEqual(mann_whitney_greater([4, 5, 6], [1, 2, 3]), 1 / 20)
+        self.assertAlmostEqual(mann_whitney_greater([1, 2, 3], [4, 5, 6]), 1.0)
+
+    def test_normal_approximation_large_sample(self):
+        a, b = list(range(10, 40)), list(range(0, 30))
+        p = mann_whitney_greater(a, b)
+        self.assertLess(p, 0.01)
+        self.assertGreater(mann_whitney_greater(b, a), 0.99)
+
+    def test_identical_groups_are_not_significant(self):
+        self.assertGreater(mann_whitney_greater([1] * 30, [1] * 30), 0.4)
+        self.assertIsNone(mann_whitney_greater([], [1, 2]))
+
+    def test_confidence_levels(self):
+        self.assertEqual([confidence_from_p(x) for x in (0.01, 0.1, 0.5, None)], ["high", "medium", "low", "low"])
+
+
+class EvidenceAndPlanning(unittest.TestCase):
+    def test_every_finding_carries_evidence_alternatives_and_references(self):
+        for f in analyze(load_journal(SAMPLE)).findings:
+            self.assertIn(f.confidence, {"low", "medium", "high"})
+            self.assertTrue(f.test and f.alternatives and f.references, f.bias)
+
+    def test_planned_tag_excludes_trade(self):
+        first = trade(1, 0, 600, -5.0, entry_price=100)
+        add = trade(2, 60, 540, -2.0, entry_price=97, notes="Second tranche #planned")
+        self.assertEqual(averaging_down([first, add], CFG), [])
+
+    def test_planned_tag_does_not_excuse_stop(self):
+        bad = trade(2, 1440, 60, -2.5, stop=99.0, notes="#planned swing")
+        self.assertEqual(len(stop_violations([bad], CFG)), 1)
+
+    def test_risk_basis_ignores_more_shares_with_tighter_stop(self):
+        # same $1 risk per share x 100 normally; after a loss, 3x the shares but a 3x tighter stop = same risk
+        base = [trade(i, i * 1440, 60, 1.0, stop=99.0) for i in range(5)]
+        loss = trade(10, 10 * 1440, 60, -1.0, stop=99.0)
+        tight = trade(11, 10 * 1440 + 70, 30, -0.33, qty=300, stop=99.67)
+        self.assertEqual(revenge_trading(base + [loss, tight], CFG), [])
+        notional_cfg = Config(size_basis="notional")
+        self.assertEqual(len(revenge_trading(base + [loss, tight], notional_cfg)), 1)
+
+    def test_extra_size_cost(self):
+        wins = [trade(i, i * 120, 60, 1.0) for i in range(3)]
+        big = trade(9, 3 * 120, 60, -1.0, qty=400)  # loses $400; median size is 100 shares -> $300 is extra size
+        [f] = hot_hand(wins + [big], CFG)
+        self.assertAlmostEqual(f.cost, -300.0)
+
+    def test_min_confidence_hides_weak_findings(self):
+        all_findings = analyze(load_journal(SAMPLE))
+        strong = analyze(load_journal(SAMPLE), min_confidence="high")
+        self.assertLess(len(strong.findings), len(all_findings.findings))
+        self.assertTrue(all(f.confidence == "high" for f in strong.findings))
+        self.assertEqual(strong.hidden, len(all_findings.findings) - len(strong.findings))
 
 
 class Loading(unittest.TestCase):

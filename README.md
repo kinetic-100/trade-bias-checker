@@ -1,44 +1,60 @@
 # Trade Bias Checker
 
-A small bot that reads your trading journal and points out the behavioural biases hiding in it: revenge trading, holding losers, sizing up after a hot streak, moving stops, and more. Every finding comes with the trades that triggered it and a concrete fix.
+A bot that reads your trading journal and points out behaviour consistent with known biases: revenge trading, holding losers, sizing up after a hot streak, moving stops, and more. Each finding shows the trades behind it, how strong the evidence is, what else could explain it, and a concrete fix.
 
-It's pure Python with no dependencies. Run it as a CLI, import it as a library, or drop it into a GitHub Actions workflow so every journal update gets checked automatically.
+It doesn't diagnose your psychology. A journal records what you did, not why, so the checker reports **patterns** and grades the evidence for each:
+
+- **Confidence** from a significance test (Mann-Whitney U) or, for direct rule breaks, from how often it happened.
+- **"Could also be"**: innocent explanations that produce the same pattern.
+- **Research references** for every bias.
+- **Behavioural cost**: how the flagged trades turned out compared with the rest.
+
+The detectors are [validated on simulated traders](docs/VALIDATION.md): **≤ 4% false positives** on a disciplined trader, and a regression test in CI keeps it that way. The full reasoning is in [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
+
+It's pure Python with no dependencies. Run it as a CLI, import it as a library, or add it to a GitHub Actions workflow.
 
 ```text
-$ biascheck examples/sample_journal.csv
+$ biascheck examples/sample_journal.csv --brief
 
 TRADE BIAS CHECK
 30 trades  2026-03-02 09:45:00 → 2026-03-18 15:00:00
 Win rate 57%  ·  Net -$1,311.00  ·  Profit factor 0.56  ·  Avg win $98.62 / avg loss -$229.81
-Discipline score: 0/100
+Flagged trades: 15, net -$2,813.50  ·  Other trades: 15, net $1,502.50
 
-3. [HIGH] Revenge trading
-   3 time(s) you jumped back in right after a loss with a bigger position.
-   - 6 trade(s) opened within 60 min of closing a loss: win rate 0% (vs 71% otherwise), net -$711.00.
-   - #7 META opened 15 min after #6 META lost -$227.00, at 3.0x your normal size → -$212.00.
+2. Moving or ignoring stops  [severity high, confidence high]
+   Losses regularly run past the stop you planned.
+   - 6 of 29 trades with a planned stop lost more than 1.25R.
+   - #29 GOOGL: planned -1R, realised -2.01R (-$361.00).
+   Evidence: directly observed: 6 loss(es) beyond 1.25R
+   Associated P&L: -$955.50 (money lost beyond the planned 1R on these trades)
    ...
-   Fix: After a losing trade, take a fixed cool-down (e.g. 30 min) and never increase size on the next trade.
+7. Disposition effect  [severity high, confidence low]
+   On average you hold losing trades 23.7x longer than winning trades.
+   - Median hold: winners 1.0h, losers 1.2h.
+   Evidence: Mann-Whitney U, losers' holding times > winners' (13 vs 17 trades), p = 0.575
 ```
 
-The full report for the bundled sample journal is in [docs/sample-report.md](docs/sample-report.md).
+In that last finding the average looks dramatic, but the medians are almost the same: three long holds drive the average, and the test says so. The full report for the sample journal is in [docs/sample-report.md](docs/sample-report.md).
 
 ## What it detects
 
-| Detector (`--only` name) | Bias | What triggers it |
+| Detector (`--only` name) | Pattern | Evidence |
 |---|---|---|
-| `disposition` | Disposition effect | Losers held ≥1.5x longer than winners on average |
-| `payoff` | Loss aversion: small wins, big losses | Average win < 0.8x average loss; flags when your win rate is below break-even for that payoff |
-| `revenge` | Revenge trading | A trade opened within 60 min of a loss at ≥1.5x your median size, or post-loss trades clearly underperforming |
-| `overtrading` | Overtrading | Days with ≥2x your typical trade count (and +3) where P&L per trade is worse |
-| `hot-hand` | Overconfidence after a winning streak | Sizing up ≥1.5x after 3+ consecutive wins |
-| `loss-chasing` | Loss chasing / gambler's fallacy | Sizing up ≥1.5x after 3+ consecutive losses |
-| `stops` | Moving or ignoring stops | Losses worse than -1.25R against the planned stop |
-| `averaging-down` | Anchoring: averaging down | A new entry on the same symbol/side at a worse price while the first is still open |
-| `notes` | FOMO, revenge/tilt, overconfidence, hope/denial, fear | Tell-tale language in your own trade notes ("make it back", "can't lose", "hoping it comes back"...) |
+| `disposition` | Losers held ≥ 1.5x longer than winners on average | Mann-Whitney U on holding times |
+| `payoff` | Average win < 0.8x average loss (small wins, big losses) | Mann-Whitney U on win vs loss size |
+| `revenge` | A sized-up trade opened within 60 min of a loss, or post-loss trades doing clearly worse | Mann-Whitney U on size (or P&L) |
+| `overtrading` | Days with ≥ 2x your typical trade count where P&L per trade is worse | Mann-Whitney U on P&L |
+| `hot-hand` | Sizing up right after 3+ consecutive wins | Mann-Whitney U on size |
+| `loss-chasing` | Sizing up right after 3+ consecutive losses | Mann-Whitney U on size |
+| `stops` | Losses worse than −1.25R against the planned stop | Count |
+| `averaging-down` | Adding to the same position at a worse price while it's still open | Count |
+| `notes` | FOMO, revenge/tilt, overconfidence, hope or fear language in your notes | Count |
 
-Streaks only count trades that had **closed** before the next one opened, so a still-open position can't leak into the result. Ratio-based checks wait for at least 3 wins and 3 losses, and you get a low-confidence warning under 20 trades.
+**Severity** is how big the effect is; **confidence** is how sure we are it isn't chance. They're reported separately.
 
-The **discipline score** starts at 100 and loses 15 / 8 / 3 points per high / medium / low finding. It's a rough way to track progress month to month, not a grade.
+**Position size** is compared by **$ risk to the stop** when every trade has a stop, and by notional value otherwise. A trade only counts as "sized up" if it stands out from how much your sizes normally vary. Comparing by notional value is much less accurate (see [why](docs/METHODOLOGY.md#position-size-by-risk-not-by-notional-value)), so record a stop on every trade.
+
+**Intentional?** Write `#planned` in a trade's notes or setup (e.g. a planned scale-in) and it's left out of the behaviour checks. The stop check still applies.
 
 ## Install
 
@@ -51,14 +67,16 @@ Or clone the repo and run it in place with `python3 -m biascheck`. Python 3.10+.
 ## Usage
 
 ```bash
-biascheck journal.csv                      # coloured terminal report
+biascheck journal.csv                         # full terminal report
+biascheck journal.csv --brief                 # without the "could also be" lines
+biascheck journal.csv --min-confidence medium # hide weak evidence
 biascheck journal.csv -f markdown -o report.md
-biascheck journal.json -f json             # machine-readable
-biascheck journal.csv --only revenge,stops # run specific detectors
-biascheck journal.csv --fail-on high       # exit 1 if any high-severity bias (for CI)
+biascheck journal.json -f json                # machine-readable
+biascheck journal.csv --only revenge,stops    # run specific detectors
+biascheck journal.csv --fail-on high          # exit 1 on any high-severity finding shown (for CI)
 ```
 
-Every threshold can be tuned: `--revenge-window MIN`, `--size-jump X`, `--streak N` and `--stop-overshoot R`. Run `biascheck --help` for the full list.
+Thresholds can be tuned: `--revenge-window MIN`, `--size-jump X`, `--streak N`, `--stop-overshoot R` and `--size-basis auto|risk|notional`. Run `biascheck --help` for the full list.
 
 Exit codes: `0` ok, `1` a finding met `--fail-on`, `2` the journal couldn't be read.
 
@@ -67,9 +85,10 @@ Exit codes: `0` ok, `1` a finding met `--fail-on`, `2` the journal couldn't be r
 ```python
 from biascheck import analyze, load_journal, Config
 
-report = analyze(load_journal("journal.csv"), Config(revenge_window_minutes=30))
+report = analyze(load_journal("journal.csv"), Config(revenge_window_minutes=30), min_confidence="medium")
 for f in report.findings:
-    print(f.severity, f.bias, f.trade_ids)
+    print(f.bias, f.severity, f.confidence, f.p_value, f.cost)
+print(report.cost["flagged_net"], report.cost["unflagged_net"])
 ```
 
 ## Journal format
@@ -85,11 +104,11 @@ One row per **closed** trade, as CSV (comma, semicolon, tab or pipe separated) o
 | `entry_price`, `exit_price`, `quantity` | yes, unless `pnl` is given | entry/exit, open_price/close_price, qty/size/shares/contracts |
 | `pnl` | optional | p&l, profit, net_pnl, realized_pnl (overrides the computed P&L) |
 | `fees` | optional | commission, costs |
-| `stop` | optional, enables the stop check | stop_loss, sl, initial_stop |
+| `stop` | **strongly recommended**: enables the stop check and risk-based sizing | stop_loss, sl, initial_stop |
 | `target`, `setup` | optional | take_profit / strategy, tag |
-| `notes` | optional, enables the notes check | comment, journal, reason, emotions |
+| `notes` | optional, enables the notes check and `#planned` | comment, journal, reason, emotions |
 
-Dates can be ISO (`2026-03-02 09:45`, `2026-03-02T09:45Z`), `MM/DD/YYYY HH:MM` or `DD.MM.YYYY`. Numbers can carry `$`, commas, or accounting-style parentheses for negatives. Scaling into a position? Log each add as its own row, which is what lets the averaging-down check see it.
+Dates can be ISO (`2026-03-02 09:45`, `2026-03-02T09:45Z`), `MM/DD/YYYY HH:MM` or `DD.MM.YYYY`. Numbers can carry `$`, commas, or accounting-style parentheses for negatives. If you scale into a position, log each add as its own row; that is what lets the averaging-down check see it.
 
 See [examples/sample_journal.csv](examples/sample_journal.csv) for a complete example.
 
@@ -111,23 +130,24 @@ jobs:
       - uses: kinetic-100/trade-bias-checker@main
         with:
           journal: journal/trades.csv
-          fail-on: none        # or high, to turn the run red when a serious bias shows up
-          args: --revenge-window 30
+          fail-on: none        # or high, to turn the run red when a serious pattern shows up
+          args: --min-confidence medium
 ```
 
-The action runs on Linux and macOS runners with the runner's built-in `python3`, so no extra setup is needed. It also exposes `steps.<id>.outputs.report`, the path to the Markdown report, if you want to post it somewhere else.
+The action runs on Linux and macOS runners with the runner's built-in `python3`, so no extra setup is needed. It also exposes `steps.<id>.outputs.report`, the path to the Markdown report.
 
-## Development
+## Validation and development
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v   # unit tests + false-positive regression guard
+python3 validation/simulate.py             # regenerate docs/VALIDATION.md (about 90 s)
 ```
 
-Adding a detector means writing a function `(trades, cfg) -> list[Finding]` in `biascheck/detectors.py` and registering it in `DETECTORS`.
+Adding a detector means writing a function `(trades, cfg) -> list[Finding]` in `biascheck/detectors.py`, registering it in `DETECTORS`, and adding a scenario to `validation/simulate.py` so its false-positive and detection rates are measured.
 
 ## Disclaimer
 
-This is an educational tool. It finds behavioural patterns in your own records and suggests process habits; it is not financial or investment advice, and it says nothing about what or when to trade.
+This is an educational tool. It finds behavioural patterns in your own records and suggests process habits. Patterns don't prove their psychological cause, and the associated P&L figures are associations, not guaranteed savings. It is not financial or investment advice, and it says nothing about what or when to trade.
 
 ## License
 
